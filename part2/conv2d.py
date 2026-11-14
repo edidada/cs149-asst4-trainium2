@@ -45,6 +45,10 @@ def fused_conv2d_maxpool(X, W, bias, pool_size=1):
         in_channels_ == in_channels and out_channels_ == out_channels
     ), f"Shape mismatch. {in_channels}, {in_channels_}, {out_channels}, {out_channels_}"
 
+    assert pool_size in (1, 2)
+    assert filter_height == filter_width
+    assert input_height >= filter_height and input_width >= filter_width
+
     out_height = input_height - filter_height + 1
     out_width = input_width - filter_width + 1
 
@@ -68,11 +72,49 @@ def fused_conv2d_maxpool(X, W, bias, pool_size=1):
     c_in_pmax = nl.tile_size.pmax
     n_tiles_c_in = in_channels // c_in_pmax
 
-    # Process the images in batches
-    for b in nl.affine_range(batch_size):
-        raise RuntimeError("Please fill your implementation of computing convolution"
-                           " of X[b] with the weights W and bias b, followed by a"
-                           " maxpool and store the result in X_out[b]")
+    # One output-channel tile of weights stays on chip across all images/rows.
+    used_width = out_pool_width * pool_size
+    for co in nl.affine_range(out_channels // c_in_pmax):
+        weights_t = nl.ndarray(
+            (c_in_pmax, n_tiles_c_in * filter_height * filter_width * c_in_pmax),
+            dtype=W.dtype, buffer=nl.sbuf)
+        for ci in nl.affine_range(n_tiles_c_in):
+            for fh in nl.affine_range(filter_height):
+                for fw in nl.affine_range(filter_width):
+                    weight = nl.ndarray((c_in_pmax, c_in_pmax), dtype=W.dtype, buffer=nl.sbuf)
+                    nisa.dma_copy(
+                        src=W[co*c_in_pmax:(co+1)*c_in_pmax,
+                              ci*c_in_pmax:(ci+1)*c_in_pmax, fh, fw], dst=weight)
+                    weight_psum = nisa.nc_transpose(weight, engine=nisa.engine.tensor)
+                    offset = ((ci * filter_height + fh) * filter_width + fw) * c_in_pmax
+                    weights_t[:, offset:offset+c_in_pmax] = nisa.tensor_copy(weight_psum, dtype=W.dtype)
+        bias_tile = nl.ndarray((c_in_pmax, 1), dtype=bias.dtype, buffer=nl.sbuf)
+        nisa.dma_copy(src=bias[co*c_in_pmax:(co+1)*c_in_pmax], dst=bias_tile)
+        for b in nl.affine_range(batch_size):
+            for row in nl.affine_range(out_pool_height):
+                pooled = nl.full((c_in_pmax, out_pool_width), -np.inf,
+                                 dtype=nl.float32, buffer=nl.sbuf)
+                for py in nl.sequential_range(pool_size):
+                    accum = nl.zeros((c_in_pmax, used_width), dtype=nl.float32, buffer=nl.psum)
+                    for ci in nl.sequential_range(n_tiles_c_in):
+                        for fh in nl.sequential_range(filter_height):
+                            for fw in nl.sequential_range(filter_width):
+                                patch = nl.ndarray((c_in_pmax, used_width), dtype=X.dtype, buffer=nl.sbuf)
+                                nisa.dma_copy(
+                                    src=X[b, ci*c_in_pmax:(ci+1)*c_in_pmax,
+                                          row*pool_size+py+fh, fw:fw+used_width], dst=patch)
+                                offset = ((ci * filter_height + fh) * filter_width + fw) * c_in_pmax
+                                accum += nisa.nc_matmul(weights_t[:, offset:offset+c_in_pmax], patch)
+                    row_sbuf = nisa.tensor_copy(accum, dtype=nl.float32)
+                    biased = nisa.tensor_scalar(row_sbuf, op0=nl.add, operand0=bias_tile)
+                    horizontal = nisa.tensor_reduce(
+                        nl.max, biased.reshape((c_in_pmax, out_pool_width, pool_size)),
+                        axis=(2,))
+                    pooled = nisa.tensor_tensor(pooled, horizontal, op=nl.max)
+                output_tile = nisa.tensor_copy(pooled, dtype=X.dtype)
+                nisa.dma_copy(
+                    src=output_tile,
+                    dst=X_out[b, co*c_in_pmax:(co+1)*c_in_pmax, row, :])
 
     return X_out
 

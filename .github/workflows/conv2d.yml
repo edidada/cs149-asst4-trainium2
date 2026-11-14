@@ -1,0 +1,50 @@
+name: CS149 Trainium fused convolution
+on:
+  push:
+    branches: [edidada/conv2d]
+  workflow_dispatch:
+    inputs:
+      device:
+        type: boolean
+        description: Run on a configured Trainium2 runner with course Neuron environment active
+        default: false
+jobs:
+  syntax:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse source only (not Neuron compilation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/commit.txt
+          python3 -c 'import ast; from pathlib import Path; files=list(Path("part1").glob("*.py"))+list(Path("part2").glob("*.py")); [ast.parse(p.read_text(),filename=str(p)) for p in files]; print("Python syntax parsed:",len(files),"files; no NKI import, compilation, simulation or device execution")' | tee evidence/syntax.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: conv2d-syntax-evidence
+          path: evidence
+  trainium:
+    if: github.event_name == 'workflow_dispatch' && inputs.device
+    runs-on: [self-hosted, linux, trainium2]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Original correctness and benchmark on device
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/commit.txt
+          neuron-ls | tee evidence/device.txt
+          python3 -m pip freeze > evidence/packages.txt
+          cd part2
+          timeout 1200 python3 test_harness.py --test_maxpool | tee ../evidence/original-harness.txt
+          python3 -c 'from pathlib import Path; text=Path("../evidence/original-harness.txt").read_text(); assert "Correctness failed" not in text; assert text.count("Passed 😎")==4'
+          timeout 1200 python3 test_harness.py --test_maxpool --profile fused-profile | tee ../evidence/profile.txt
+          find . -maxdepth 1 -type f \( -name '*.neff' -o -name '*.ntff' \) -exec cp {} ../evidence/ \;
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: conv2d-device-evidence
+          path: evidence
