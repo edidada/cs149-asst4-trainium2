@@ -1,0 +1,53 @@
+name: CS149 Trainium transpose
+on:
+  push:
+    branches: [edidada/transpose]
+  workflow_dispatch:
+    inputs:
+      device:
+        type: boolean
+        description: Run on a configured Trainium2 runner with course Neuron environment active
+        default: false
+jobs:
+  syntax:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse source only (not Neuron compilation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/commit.txt
+          python3 -c 'import ast; from pathlib import Path; files=list(Path("part1").glob("*.py"))+list(Path("part2").glob("*.py")); [ast.parse(p.read_text(),filename=str(p)) for p in files]; print("Python syntax parsed:",len(files),"files; no NKI import, compilation, simulation or device execution")' | tee evidence/syntax.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transpose-syntax-evidence
+          path: evidence
+  trainium:
+    if: github.event_name == 'workflow_dispatch' && inputs.device
+    runs-on: [self-hosted, linux, trainium2]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Original correctness and benchmark on device
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/commit.txt
+          neuron-ls | tee evidence/device.txt
+          python3 -m pip freeze > evidence/packages.txt
+          cd part1
+          for dims in '128 128' '128 256' '256 128' '384 640' '1024 1024' '4096 4096'; do
+            read -r rows cols <<< "$dims"
+            timeout 240 python3 run_benchmark.py --kernel transpose -m "$rows" -n "$cols" | tee "../evidence/transpose-$rows-$cols.txt"
+            grep -q 'Correctness passed? True' "../evidence/transpose-$rows-$cols.txt"
+          done
+          timeout 240 python3 run_benchmark.py --kernel transpose -n 1024 --profile_name transpose-1024 | tee ../evidence/profile.txt
+          cp transpose-1024.neff transpose-1024.ntff ../evidence/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transpose-device-evidence
+          path: evidence
