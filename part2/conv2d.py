@@ -108,9 +108,9 @@ def fused_conv2d_maxpool(X, W, bias, pool_size=1):
                     row_sbuf = nisa.tensor_copy(accum, dtype=nl.float32)
                     biased = nisa.tensor_scalar(row_sbuf, op0=nl.add, operand0=bias_tile)
                     horizontal = nisa.tensor_reduce(
-                        nl.max, biased.reshape((c_in_pmax, out_pool_width, pool_size)),
+                        nl.maximum, biased.reshape((c_in_pmax, out_pool_width, pool_size)),
                         axis=(2,))
-                    pooled = nisa.tensor_tensor(pooled, horizontal, op=nl.max)
+                    pooled = nisa.tensor_tensor(pooled, horizontal, op=nl.maximum)
                 output_tile = nisa.tensor_copy(pooled, dtype=X.dtype)
                 nisa.dma_copy(
                     src=output_tile,
