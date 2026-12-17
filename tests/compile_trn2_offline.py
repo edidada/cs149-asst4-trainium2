@@ -100,6 +100,9 @@ def main() -> int:
         default=ROOT / "artifacts" / "trn2_offline",
     )
     args = parser.parse_args()
+    # neuronx-cc resolves --output relative to its temporary working directory,
+    # so the NEFF output path must be absolute.
+    args.neff_dir = args.neff_dir.resolve()
     args.neff_dir.mkdir(parents=True, exist_ok=True)
 
     rng = np.random.default_rng(20261217)
