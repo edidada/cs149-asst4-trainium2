@@ -20,6 +20,31 @@ sys.path.insert(0, str(ROOT / "part2"))
 import test_harness as th  # noqa: E402
 
 
+def reference_conv_float64(X, W, bias, pool_size):
+    """Independent NumPy reference used only for the extra float16 dtype check."""
+    b, c, h, w = X.shape
+    o, _, kh, kw = W.shape
+    oh = h - kh + 1
+    ow = w - kw + 1
+    acc = np.zeros((b, o, oh, ow), dtype=np.float64)
+    x64 = X.astype(np.float64)
+    w64 = W.astype(np.float64)
+    for fh in range(kh):
+        for fw in range(kw):
+            acc += np.einsum(
+                "bchw,oc->bohw",
+                x64[:, :, fh : fh + oh, fw : fw + ow],
+                w64[:, :, fh, fw],
+                optimize=True,
+            )
+    acc += bias.astype(np.float64).reshape(1, -1, 1, 1)
+    if pool_size > 1:
+        acc = acc.reshape(
+            b, o, oh // pool_size, pool_size, ow // pool_size, pool_size
+        ).max(axis=(3, 5))
+    return acc
+
+
 OFFICIAL_CASES = [
     {
         "label": "smaller, no bias, no maxpool",
@@ -94,12 +119,59 @@ def main() -> int:
             flush=True,
         )
 
+    extra_results = []
+    rng = np.random.default_rng(20261217)
+    x = rng.random((1, 256, 16, 8), dtype=np.float32).astype(np.float16)
+    w = rng.random((256, 256, 3, 3), dtype=np.float32).astype(np.float16)
+    bias = rng.random((256,), dtype=np.float32).astype(np.float16)
+    for pool_size in (1, 2):
+        print(f"START extra float16 pool_size={pool_size}", flush=True)
+        started = time.perf_counter()
+        out = th.nki.simulate_kernel(
+            th.conv2d, x, w, bias, pool_size=pool_size
+        )
+        elapsed = time.perf_counter() - started
+        ref = reference_conv_float64(x, w, bias, pool_size).astype(np.float16)
+        max_abs_diff = float(
+            np.max(np.abs(out.astype(np.float32) - ref.astype(np.float32)))
+        )
+        passed = (
+            out.shape == ref.shape
+            and out.dtype == np.float16
+            and np.allclose(
+                out.astype(np.float32),
+                ref.astype(np.float32),
+                rtol=1e-2,
+                atol=1.0,
+            )
+        )
+        if not passed:
+            failures += 1
+        extra_results.append(
+            {
+                "label": f"extra float16 pool_size={pool_size}",
+                "pool_size": pool_size,
+                "passed": passed,
+                "sim_seconds": round(elapsed, 3),
+                "max_abs_diff": max_abs_diff,
+                "shape": list(out.shape),
+                "dtype": str(out.dtype),
+            }
+        )
+        print(
+            f"RESULT extra float16 pool_size={pool_size} passed={passed} "
+            f"shape={out.shape} dtype={out.dtype} max_abs_diff={max_abs_diff} "
+            f"sim_seconds={elapsed:.3f}",
+            flush=True,
+        )
+
     summary = {
         "suite": args.suite,
         "simulator": "nki.simulate_kernel (CPU, not Trainium hardware)",
         "cases": results,
-        "passed_cases": len(results) - failures,
-        "total_cases": len(results),
+        "extra_float16_cases": extra_results,
+        "passed_cases": len(results) + len(extra_results) - failures,
+        "total_cases": len(results) + len(extra_results),
         "all_passed": failures == 0,
     }
     if args.summary_json is not None:
@@ -107,7 +179,7 @@ def main() -> int:
         args.summary_json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(
         f"SIMULATION_CONV2D_{'OK' if failures == 0 else 'FAILED'} "
-        f"cases={len(results)} failures={failures}",
+        f"cases={len(results) + len(extra_results)} failures={failures}",
         flush=True,
     )
     return 1 if failures else 0
