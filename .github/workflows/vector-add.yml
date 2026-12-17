@@ -1,0 +1,39 @@
+name: CS149 Trainium vector add simulation
+
+on:
+  push:
+    branches: [edidada/vector-add]
+
+jobs:
+  simulate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Neuron compiler for CPU simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "neuronx-cc==2.26.6360.0" --extra-index-url https://pip.repos.neuron.amazonaws.com
+      - name: Simulate vector add correctness on CPU
+        shell: bash
+        env:
+          NEURON_LOGICAL_NC_CONFIG: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/commit.txt
+          python --version | tee evidence/python.txt
+          python -m pip freeze > evidence/packages.txt
+          timeout 1500 python tests/simulate_vector_add.py \
+            --summary-json evidence/simulate-vector-add-summary.json \
+            | tee evidence/simulate-vector-add.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vector-add-simulation-evidence
+          path: evidence

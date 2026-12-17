@@ -65,8 +65,8 @@ def vector_add_tiled(a_vec, b_vec):
     # Get the total number of vector rows
     M = a_vec.shape[0]
     
-    # TODO: You should modify this variable for Step 1
-    ROW_CHUNK = 1
+    # Step 1: use the maximum supported partition width (128 rows).
+    ROW_CHUNK = 128
 
     # Loop over the total number of chunks, we can use affine_range
     # because there are no loop-carried dependencies
@@ -101,8 +101,8 @@ def vector_add_stream(a_vec, b_vec):
     # Get the total number of vector rows
     M = a_vec.shape[0]
 
-    # TODO: You should modify this variable for Step 2a
-    FREE_DIM = 2
+    # Step 2a: for M=25600, 128 * 200 fills the vector in one DMA tile.
+    FREE_DIM = 200
 
     # The maximum size of our Partition Dimension
     PARTITION_DIM = 128
